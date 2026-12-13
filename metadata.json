@@ -1,0 +1,6 @@
+{
+  "name": "mixmeda",
+  "description": "mixmeda — Mobile-first short video reels, creator studio, direct messaging, and full admin control platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
