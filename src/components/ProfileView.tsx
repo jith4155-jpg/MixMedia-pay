@@ -18,7 +18,6 @@ import {
   Play,
   Plus,
   Share2,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Trophy,
@@ -40,7 +39,6 @@ interface ProfileViewProps {
   onOpenEditProfile: () => void;
   onQuickAvatarFile: (file: File) => Promise<void>;
   onOpenUpload: () => void;
-  onOpenAdminPanel: () => void;
   onOpenNotifications: () => void;
   onOpenCreatorAccount: () => void;
   onOpenFollowersList: (mode: 'followers' | 'following') => void;
@@ -64,7 +62,6 @@ export function ProfileView({
   onOpenEditProfile,
   onQuickAvatarFile,
   onOpenUpload,
-  onOpenAdminPanel,
   onOpenNotifications,
   onOpenCreatorAccount,
   onOpenFollowersList,
@@ -177,7 +174,7 @@ export function ProfileView({
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
-            aria-label="Open menu and Admin Panel"
+            aria-label="Open menu"
             className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-200 hover:bg-white/5"
           >
             <Menu className="w-5 h-5" />
@@ -547,7 +544,7 @@ export function ProfileView({
         )}
       </div>
 
-      {/* Hamburger Slide-Over Menu Drawer (Admin Panel, Switch Account, Creator Studio) */}
+      {/* Hamburger Slide-Over Menu Drawer (Creator Studio, Edit Profile, Account Switch) */}
       {menuOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end">
           <div className="w-72 bg-[#121216] border-l border-white/10 h-full p-5 flex flex-col justify-between">
@@ -567,20 +564,6 @@ export function ProfileView({
               </div>
 
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenAdminPanel();
-                  }}
-                  className="w-full p-3.5 rounded-xl bg-amber-400/15 border border-amber-400/35 text-amber-400 font-bold text-sm flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>Admin Panel</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
 
                 <button
                   type="button"
@@ -624,7 +607,7 @@ export function ProfileView({
             </div>
 
             <div className="text-xs text-zinc-500 border-t border-white/10 pt-3">
-              mixmeda Creator &amp; Admin Platform
+              mixmeda Creator Platform
             </div>
           </div>
         </div>

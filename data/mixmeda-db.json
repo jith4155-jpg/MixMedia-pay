@@ -23,9 +23,11 @@
   "series": [],
   "messages": [],
   "notifications": [],
+  "creatorSequenceCounter": 0,
   "config": {
     "appName": "mixmeda",
     "tagline": "Short Films, Reels & Creator Studio",
+    "maxPromotedFeedSlots": 15,
     "features": {
       "enableFollowSystem": true,
       "enableLikes": true,
@@ -97,9 +99,14 @@
       "allowEmailPassword": true,
       "allowPhoneOtp": true,
       "allowGoogleLogin": true,
+      "allowGalleryDirectLogin": true,
       "allowGuestMode": true,
       "autoApproveCreators": true,
-      "adminPasscode": "mixmeda-admin"
+      "adminPasscode": "Vengakkal",
+      "googleClientId": "",
+      "googleAndroidClientId": "",
+      "androidPackageId": "com.mixmeda.app",
+      "androidSha1": ""
     }
   }
 }

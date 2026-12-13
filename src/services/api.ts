@@ -194,6 +194,12 @@ export const api = {
       body: JSON.stringify({ senderId, receiverId, text }),
     }),
 
+  markMessagesRead: (userId: string, partnerId: string) =>
+    request<{ ok: boolean }>('/api/messages/read', {
+      method: 'POST',
+      body: JSON.stringify({ userId, partnerId }),
+    }),
+
   markNotificationsRead: (userId: string) =>
     request<{ notifications: AppNotification[] }>('/api/notifications/read', {
       method: 'POST',

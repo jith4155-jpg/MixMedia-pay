@@ -3,8 +3,10 @@ import {
   Bell,
   Bookmark,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Globe,
   Heart,
@@ -35,6 +37,7 @@ interface ReelFeedViewProps {
   onOpenUpload: () => void;
   onOpenComments: (video: VideoPost) => void;
   onOpenCreatorProfile: (creator: UserProfile) => void;
+  onMessageCreator: (creatorId: string) => void;
   onToggleLike: (videoId: string) => void;
   onQuickComment: (videoId: string, text: string) => Promise<void>;
   onShareVideo: (video: VideoPost) => void;
@@ -57,6 +60,7 @@ export function ReelFeedView({
   onOpenUpload,
   onOpenComments,
   onOpenCreatorProfile,
+  onMessageCreator,
   onToggleLike,
   onQuickComment,
   onShareVideo,
@@ -84,8 +88,6 @@ export function ReelFeedView({
     }
   });
 
-  // Snapshot affinity on mount / feedMode switch so active reel never jumps unexpectedly mid-watch,
-  // while newly-scored interest immediately shapes upcoming refreshes and next sessions.
   const [rankingAffinitySnapshot, setRankingAffinitySnapshot] = useState<Record<string, number>>(() => ({
     ...(currentUser?.categoryAffinity || {}),
     ...sessionAffinity,
@@ -93,16 +95,34 @@ export function ReelFeedView({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewedSet = useRef<Set<string>>(new Set());
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const activeIndexRef = useRef(0);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    scrollTop: number;
+    time: number;
+    idx: number;
+  } | null>(null);
+  const verticalAssistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wheelLockRef = useRef<number>(0);
   const heartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onRecordViewRef = useRef(onRecordView);
+
+  useEffect(() => {
+    onRecordViewRef.current = onRecordView;
+  }, [onRecordView]);
+
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
 
   useEffect(() => {
     return () => {
       if (heartTimerRef.current) clearTimeout(heartTimerRef.current);
+      if (verticalAssistTimerRef.current) clearTimeout(verticalAssistTimerRef.current);
     };
   }, []);
 
-  // Refresh ranking affinity snapshot when user logs in/switches or changes feedMode
   useEffect(() => {
     setRankingAffinitySnapshot({
       ...(currentUser?.categoryAffinity || {}),
@@ -126,7 +146,7 @@ export function ReelFeedView({
 
   // Build ordered feed:
   // 1) Promoted approved videos FIRST (up to config.maxPromotedFeedSlots, default 15, sorted by promotionOrder 1..15)
-  // 2) Remaining videos ranked by user's Category Affinity (e.g. Comedy watched -> Comedy first) + engagement + recency
+  // 2) Remaining videos ranked by user's Category Affinity + engagement + recency
   const displayedVideos = useMemo(() => {
     const baseList =
       feedMode === 'following' && currentUser
@@ -145,7 +165,10 @@ export function ReelFeedView({
       .sort((a, b) => {
         const orderDiff = (a.promotionOrder ?? 999) - (b.promotionOrder ?? 999);
         if (orderDiff !== 0) return orderDiff;
-        return new Date(b.approvedAt || b.createdAt).getTime() - new Date(a.approvedAt || a.createdAt).getTime();
+        return (
+          new Date(b.approvedAt || b.createdAt).getTime() -
+          new Date(a.approvedAt || a.createdAt).getTime()
+        );
       })
       .slice(0, maxPromotedSlots);
 
@@ -173,6 +196,17 @@ export function ReelFeedView({
     return [...approvedPromoted, ...remaining];
   }, [videos, feedMode, currentUser, config.maxPromotedFeedSlots, rankingAffinitySnapshot]);
 
+  // Keep activeIndex in bounds when list shrinks/changes
+  useEffect(() => {
+    if (displayedVideos.length === 0) {
+      setActiveIndex(0);
+      return;
+    }
+    if (activeIndex >= displayedVideos.length) {
+      setActiveIndex(displayedVideos.length - 1);
+    }
+  }, [displayedVideos.length, activeIndex]);
+
   const userById = useMemo(() => {
     const map = new Map<string, UserProfile>();
     for (const u of users) {
@@ -182,65 +216,140 @@ export function ReelFeedView({
   }, [users]);
 
   const goToIndex = useCallback(
-    (nextIndex: number) => {
-      if (displayedVideos.length === 0) return;
-      const clamped = Math.max(0, Math.min(displayedVideos.length - 1, nextIndex));
-      const targetVideo = displayedVideos[clamped];
-      if (!targetVideo) return;
-      setActiveIndex(clamped);
-      const el = document.getElementById(`reel-slide-${targetVideo.id}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth' });
+    (nextIndex: number, behavior: ScrollBehavior = 'smooth', wrap = false) => {
+      const total = displayedVideos.length;
+      if (total === 0) return;
+
+      let targetIndex = nextIndex;
+      if (wrap) {
+        targetIndex = ((nextIndex % total) + total) % total;
+      } else {
+        targetIndex = Math.max(0, Math.min(total - 1, nextIndex));
+      }
+
+      setActiveIndex(targetIndex);
+      activeIndexRef.current = targetIndex;
+
+      const container = containerRef.current;
+      if (container) {
+        const slideHeight = container.clientHeight;
+        if (slideHeight > 0) {
+          container.scrollTo({ top: targetIndex * slideHeight, behavior });
+          return;
+        }
+      }
+
+      const targetVideo = displayedVideos[targetIndex];
+      if (targetVideo) {
+        const el = document.getElementById(`reel-slide-${targetVideo.id}`);
+        el?.scrollIntoView({ behavior });
       }
     },
     [displayedVideos]
   );
 
-  // Keyboard navigation (Up/Down/Left/Right) when not typing in an input
+  // Re-align scrollTop cleanly whenever screen rotates (portrait <-> landscape) or resizes
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const realign = () => {
+      const h = container.clientHeight;
+      if (h > 0) {
+        container.scrollTo({ top: activeIndexRef.current * h, behavior: 'auto' });
+      }
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(realign);
+      ro.observe(container);
+    }
+    window.addEventListener('orientationchange', realign);
+    window.addEventListener('resize', realign);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('orientationchange', realign);
+      window.removeEventListener('resize', realign);
+    };
+  }, [displayedVideos.length]);
+
+  // Keyboard navigation (Up/Down/Left/Right) when not typing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
         e.preventDefault();
-        goToIndex(activeIndex + 1);
+        goToIndex(activeIndexRef.current + 1, 'smooth', true);
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
         e.preventDefault();
-        goToIndex(activeIndex - 1);
+        goToIndex(activeIndexRef.current - 1, 'smooth', true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, goToIndex]);
+  }, [goToIndex]);
 
   useEffect(() => {
-    if (!initialVideoId || !containerRef.current) return;
+    if (!initialVideoId) return;
     const idx = displayedVideos.findIndex((v) => v.id === initialVideoId);
     if (idx !== -1) {
-      setActiveIndex(idx);
+      goToIndex(idx, 'auto', false);
     }
-    const el = document.getElementById(`reel-slide-${initialVideoId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
-    }
-  }, [initialVideoId, displayedVideos]);
+  }, [initialVideoId, displayedVideos, goToIndex]);
 
   const handleSlideVisible = useCallback(
-    (video: VideoPost, idx: number) => {
+    (videoId: string, category: string, idx: number) => {
       setActiveIndex(idx);
-      if (!viewedSet.current.has(video.id)) {
-        viewedSet.current.add(video.id);
-        bumpAffinity(video.category, 1);
-        onRecordView(video.id);
+      activeIndexRef.current = idx;
+      if (!viewedSet.current.has(videoId)) {
+        viewedSet.current.add(videoId);
+        bumpAffinity(category, 1);
+        onRecordViewRef.current(videoId);
       }
     },
-    [bumpAffinity, onRecordView]
+    [bumpAffinity]
   );
 
+  const handleVideoEnded = useCallback(
+    (idx: number) => {
+      if (displayedVideos.length > 1) {
+        goToIndex(idx + 1, 'smooth', true);
+      }
+    },
+    [displayedVideos.length, goToIndex]
+  );
+
+  const handleContainerScroll = useCallback(() => {
+    const container = containerRef.current;
+    if (!container || container.clientHeight <= 0 || displayedVideos.length === 0) return;
+    const approxIdx = Math.max(
+      0,
+      Math.min(displayedVideos.length - 1, Math.round(container.scrollTop / container.clientHeight))
+    );
+    if (approxIdx !== activeIndexRef.current) {
+      setActiveIndex(approxIdx);
+      activeIndexRef.current = approxIdx;
+    }
+  }, [displayedVideos.length]);
+
   const handleTouchStart = (e: React.TouchEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, form')) {
+      touchStartRef.current = null;
+      return;
+    }
     const t = e.touches[0];
     if (!t) return;
-    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+    touchStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      scrollTop: containerRef.current?.scrollTop || 0,
+      time: Date.now(),
+      idx: activeIndexRef.current,
+    };
     setSwipeDeltaX(0);
   };
 
@@ -248,8 +357,8 @@ export function ReelFeedView({
     if (!touchStartRef.current || !e.touches[0]) return;
     const dx = e.touches[0].clientX - touchStartRef.current.x;
     const dy = e.touches[0].clientY - touchStartRef.current.y;
-    if (Math.abs(dx) > Math.abs(dy) * 1.2 && Math.abs(dx) > 12) {
-      setSwipeDeltaX(Math.max(-60, Math.min(60, dx * 0.35)));
+    if (Math.abs(dx) > Math.abs(dy) * 1.1 && Math.abs(dx) > 10) {
+      setSwipeDeltaX(Math.max(-64, Math.min(64, dx * 0.35)));
     }
   };
 
@@ -257,15 +366,63 @@ export function ReelFeedView({
     const start = touchStartRef.current;
     touchStartRef.current = null;
     setSwipeDeltaX(0);
-    if (!start || !e.changedTouches[0]) return;
+    if (!start || !e.changedTouches[0] || displayedVideos.length <= 1) return;
+
     const dx = e.changedTouches[0].clientX - start.x;
     const dy = e.changedTouches[0].clientY - start.y;
-    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    // Horizontal swipe (left/right) -> cycle through all videos smoothly
+    if (absX > 32 && absX > absY) {
       if (dx < 0) {
-        goToIndex(activeIndex + 1);
+        goToIndex(start.idx + 1, 'smooth', true);
       } else {
-        goToIndex(activeIndex - 1);
+        goToIndex(start.idx - 1, 'smooth', true);
       }
+      return;
+    }
+
+    // Vertical swipe (up/down) -> wrap at ends and assist fast swipes if native snap stalls
+    if (absY > 42 && absY >= absX) {
+      const total = displayedVideos.length;
+      if (dy < 0 && start.idx >= total - 1) {
+        goToIndex(0, 'smooth', false);
+        return;
+      }
+      if (dy > 0 && start.idx <= 0) {
+        goToIndex(total - 1, 'smooth', false);
+        return;
+      }
+      if (verticalAssistTimerRef.current) clearTimeout(verticalAssistTimerRef.current);
+      const expectedDirection = dy < 0 ? 1 : -1;
+      verticalAssistTimerRef.current = setTimeout(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const deltaScroll = Math.abs(container.scrollTop - start.scrollTop);
+        if (deltaScroll < container.clientHeight * 0.25 && activeIndexRef.current === start.idx) {
+          goToIndex(start.idx + expectedDirection, 'smooth', true);
+        }
+      }, 90);
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (displayedVideos.length <= 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea')) return;
+
+    const now = Date.now();
+    if (now - wheelLockRef.current < 360) return;
+
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    if (absX > absY && absX > 24) {
+      wheelLockRef.current = now;
+      goToIndex(activeIndexRef.current + (e.deltaX > 0 ? 1 : -1), 'smooth', true);
+    } else if (absY > 36) {
+      wheelLockRef.current = now;
+      goToIndex(activeIndexRef.current + (e.deltaY > 0 ? 1 : -1), 'smooth', true);
     }
   };
 
@@ -285,7 +442,6 @@ export function ReelFeedView({
   if (displayedVideos.length === 0) {
     return (
       <div className="relative h-[calc(100dvh-64px)] lg:h-[calc(100dvh-32px)] w-full max-w-[430px] mx-auto bg-[#0A0A0C] flex flex-col items-center justify-center px-6 lg:rounded-3xl lg:border lg:border-white/10 overflow-hidden">
-        {/* Top bar */}
         <div className="absolute top-4 left-4 right-4 flex items-center justify-between z-20">
           <div className="flex items-center gap-2">
             <button
@@ -373,31 +529,51 @@ export function ReelFeedView({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onWheel={handleWheel}
     >
-      {/* Left/Right Desktop & Quick Swipe Controls */}
-      {activeIndex > 0 && (
-        <button
-          type="button"
-          onClick={() => goToIndex(activeIndex - 1)}
-          aria-label="Previous reel"
-          className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-full bg-black/45 border border-white/15 items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/75"
-        >
-          <ChevronLeft className="w-4 h-4" />
-        </button>
-      )}
-      {activeIndex < displayedVideos.length - 1 && (
-        <button
-          type="button"
-          onClick={() => goToIndex(activeIndex + 1)}
-          aria-label="Next reel"
-          className="hidden sm:flex absolute right-14 top-1/2 -translate-y-1/2 z-30 w-8 h-8 rounded-full bg-black/45 border border-white/15 items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/75"
-        >
-          <ChevronRight className="w-4 h-4" />
-        </button>
+      {/* Multi-Direction Quick Navigation Controls (Desktop / Tablet) */}
+      {displayedVideos.length > 1 && (
+        <>
+          <button
+            type="button"
+            onClick={() => goToIndex(activeIndex - 1, 'smooth', true)}
+            aria-label="Previous reel"
+            className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 z-40 w-8 h-8 rounded-full bg-black/50 border border-white/15 items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => goToIndex(activeIndex + 1, 'smooth', true)}
+            aria-label="Next reel"
+            className="hidden sm:flex absolute right-16 top-1/2 -translate-y-1/2 z-40 w-8 h-8 rounded-full bg-black/50 border border-white/15 items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <div className="hidden sm:flex flex-col gap-1 absolute left-2 bottom-24 z-40 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => goToIndex(activeIndex - 1, 'smooth', true)}
+              aria-label="Scroll up to previous reel"
+              className="w-7 h-7 rounded-full bg-black/55 border border-white/15 flex items-center justify-center text-white hover:bg-black/80"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => goToIndex(activeIndex + 1, 'smooth', true)}
+              aria-label="Scroll down to next reel"
+              className="w-7 h-7 rounded-full bg-black/55 border border-white/15 flex items-center justify-center text-white hover:bg-black/80"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </>
       )}
 
       <div
         ref={containerRef}
+        onScroll={handleContainerScroll}
         style={
           swipeDeltaX !== 0
             ? { transform: `translateX(${swipeDeltaX}px)`, transition: 'transform 60ms linear' }
@@ -413,11 +589,15 @@ export function ReelFeedView({
             currentUser && creator ? currentUser.following.includes(creator.id) : false;
           const isOwnVideo = currentUser?.id === creator?.id;
           const isPaused = Boolean(pausedMap[video.id]);
+          const isActiveSlide = idx === activeIndex;
           const shouldMountVideo = Math.abs(idx - activeIndex) <= 1;
 
           return (
             <ReelSlide
               key={video.id}
+              index={idx}
+              totalCount={displayedVideos.length}
+              isActive={isActiveSlide}
               video={video}
               creator={creator}
               config={config}
@@ -451,11 +631,13 @@ export function ReelFeedView({
                 setQuickCommentMap((prev) => ({ ...prev, [video.id]: val }))
               }
               onSendQuickComment={() => handleSendQuickComment(video)}
-              onVisible={() => handleSlideVisible(video, idx)}
+              onSlideVisible={handleSlideVisible}
+              onVideoEnded={handleVideoEnded}
               onOpenDiscover={onOpenDiscover}
               onOpenNotifications={onOpenNotifications}
               onOpenComments={() => onOpenComments(video)}
               onOpenCreatorProfile={() => creator && onOpenCreatorProfile(creator)}
+              onMessageCreator={() => creator && onMessageCreator(creator.id)}
               onToggleLike={() => {
                 if (!isLiked) bumpAffinity(video.category, 3);
                 onToggleLike(video.id);
@@ -474,6 +656,9 @@ export function ReelFeedView({
 }
 
 interface ReelSlideProps {
+  index: number;
+  totalCount: number;
+  isActive: boolean;
   video: VideoPost;
   creator?: UserProfile;
   config: AppConfig;
@@ -495,11 +680,13 @@ interface ReelSlideProps {
   submittingComment: boolean;
   onQuickCommentChange: (val: string) => void;
   onSendQuickComment: () => void;
-  onVisible: () => void;
+  onSlideVisible: (videoId: string, category: string, idx: number) => void;
+  onVideoEnded: (idx: number) => void;
   onOpenDiscover: () => void;
   onOpenNotifications: () => void;
   onOpenComments: () => void;
   onOpenCreatorProfile: () => void;
+  onMessageCreator: () => void;
   onToggleLike: () => void;
   onShareVideo: () => void;
   onDownloadVideo: () => void;
@@ -509,6 +696,9 @@ interface ReelSlideProps {
 }
 
 function ReelSlide({
+  index,
+  totalCount,
+  isActive,
   video,
   creator,
   config,
@@ -530,11 +720,13 @@ function ReelSlide({
   submittingComment,
   onQuickCommentChange,
   onSendQuickComment,
-  onVisible,
+  onSlideVisible,
+  onVideoEnded,
   onOpenDiscover,
   onOpenNotifications,
   onOpenComments,
   onOpenCreatorProfile,
+  onMessageCreator,
   onToggleLike,
   onShareVideo,
   onDownloadVideo,
@@ -542,7 +734,7 @@ function ReelSlide({
   onToggleSave,
   onToggleFollow,
 }: ReelSlideProps) {
-  const slideRef = useRef<HTMLDivElement | null>(null);
+  const slideRef = useRef<HTMLElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTapRef = useRef<number>(0);
 
@@ -552,30 +744,32 @@ function ReelSlide({
     const obs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio > 0.65) {
-            onVisible();
-            if (videoElRef.current && !isPaused) {
-              videoElRef.current.play().catch(() => {});
-            }
-          } else if (videoElRef.current) {
-            videoElRef.current.pause();
+          if (entry.isIntersecting && entry.intersectionRatio > 0.6) {
+            onSlideVisible(video.id, video.category, index);
           }
         }
       },
-      { threshold: [0.65] }
+      { threshold: [0.6] }
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [isPaused, onVisible]);
+  }, [video.id, video.category, index, onSlideVisible]);
 
   useEffect(() => {
-    if (!videoElRef.current) return;
-    if (isPaused) {
-      videoElRef.current.pause();
+    const vid = videoElRef.current;
+    if (!vid) return;
+    if (!isActive || isPaused) {
+      vid.pause();
     } else {
-      videoElRef.current.play().catch(() => {});
+      vid.play().catch(() => {
+        // Fallback if unmuted autoplay was blocked by browser
+        if (!vid.muted) {
+          vid.muted = true;
+          vid.play().catch(() => {});
+        }
+      });
     }
-  }, [isPaused, shouldMountVideo]);
+  }, [isActive, isPaused, shouldMountVideo]);
 
   const handleMediaTap = () => {
     const now = Date.now();
@@ -587,20 +781,25 @@ function ReelSlide({
     lastTapRef.current = now;
   };
 
+  const stopTouch = (e: React.TouchEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <section
       id={`reel-slide-${video.id}`}
       ref={slideRef}
-      className="relative h-[calc(100dvh-64px)] lg:h-[calc(100dvh-32px)] w-full snap-start-always overflow-hidden bg-black select-none"
+      className="relative h-full w-full snap-start-always shrink-0 overflow-hidden bg-black select-none"
     >
       {/* Media layer (Windowed decoder: only mount <video> when near active index) */}
-      <div onClick={handleMediaTap} className="absolute inset-0 cursor-pointer">
+      <div onClick={handleMediaTap} className="absolute inset-0 z-0 cursor-pointer">
         {video.mediaType === 'video' && shouldMountVideo ? (
           <video
             ref={videoElRef}
             src={video.mediaUrl}
             poster={video.thumbnailUrl}
-            loop
+            loop={totalCount <= 1}
+            onEnded={() => onVideoEnded(index)}
             playsInline
             muted={muted}
             preload="metadata"
@@ -638,11 +837,18 @@ function ReelSlide({
       </div>
 
       {/* Top Overlay Bar (Topics + For You/Following + Bell + Sound) */}
-      <div className="absolute top-3.5 left-3.5 right-3.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+      <div
+        onTouchStart={stopTouch}
+        onTouchEnd={stopTouch}
+        className="absolute top-3.5 left-3.5 right-3.5 z-30 flex items-center justify-between gap-2 pointer-events-none"
+      >
         <div className="flex items-center gap-2 pointer-events-auto">
           <button
             type="button"
-            onClick={onOpenDiscover}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenDiscover();
+            }}
             className="h-9 px-3.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 hover:bg-black/75 transition-colors whitespace-nowrap"
           >
             <Search className="w-3.5 h-3.5 text-amber-400" />
@@ -652,7 +858,10 @@ function ReelSlide({
           <div className="flex items-center bg-black/50 backdrop-blur-md border border-white/10 rounded-full p-0.5">
             <button
               type="button"
-              onClick={() => onChangeFeedMode('forYou')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onChangeFeedMode('forYou');
+              }}
               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 feedMode === 'forYou' ? 'bg-amber-400 text-black' : 'text-zinc-300'
               }`}
@@ -662,7 +871,10 @@ function ReelSlide({
             {config.features.enableFollowSystem && (
               <button
                 type="button"
-                onClick={() => onChangeFeedMode('following')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChangeFeedMode('following');
+                }}
                 className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   feedMode === 'following' ? 'bg-amber-400 text-black' : 'text-zinc-300'
                 }`}
@@ -677,7 +889,10 @@ function ReelSlide({
           {config.features.enableNotifications && (
             <button
               type="button"
-              onClick={onOpenNotifications}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenNotifications();
+              }}
               aria-label="Notifications"
               className="relative w-9 h-9 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/75"
             >
@@ -689,7 +904,10 @@ function ReelSlide({
           )}
           <button
             type="button"
-            onClick={onToggleMute}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMute();
+            }}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
             className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-amber-400 hover:bg-black/75"
           >
@@ -698,13 +916,20 @@ function ReelSlide({
         </div>
       </div>
 
-      {/* Right Action Rail (Avatar+Follow, Like, Comment, Share, Download, Save, Promote) */}
-      <div className="absolute right-3 bottom-20 z-20 flex flex-col items-center gap-3.5">
+      {/* Right Action Rail (Higher z-index & landscape-safe scroll so every button is always clickable) */}
+      <div
+        onTouchStart={stopTouch}
+        onTouchEnd={stopTouch}
+        className="absolute right-3 bottom-20 z-30 flex flex-col items-center gap-2.5 sm:gap-3 max-h-[calc(100%-136px)] overflow-y-auto no-scrollbar py-1"
+      >
         {creator && (
-          <div className="relative mb-1">
+          <div className="relative mb-1 shrink-0">
             <button
               type="button"
-              onClick={onOpenCreatorProfile}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenCreatorProfile();
+              }}
               className="w-11 h-11 rounded-full p-0.5 bg-gradient-to-tr from-amber-400 to-yellow-200 block"
               aria-label={`View ${creator.displayName} profile`}
             >
@@ -724,13 +949,20 @@ function ReelSlide({
             {config.features.enableFollowSystem && !isOwnVideo && (
               <button
                 type="button"
-                onClick={onToggleFollow}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFollow();
+                }}
                 aria-label={isFollowing ? 'Unfollow creator' : 'Follow creator'}
                 className={`absolute -bottom-2 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full flex items-center justify-center border border-black shadow-md transition-colors ${
                   isFollowing ? 'bg-zinc-800 text-amber-400' : 'bg-amber-400 text-black'
                 }`}
               >
-                {isFollowing ? <Check className="w-3 h-3" strokeWidth={3} /> : <Plus className="w-3 h-3" strokeWidth={3} />}
+                {isFollowing ? (
+                  <Check className="w-3 h-3" strokeWidth={3} />
+                ) : (
+                  <Plus className="w-3 h-3" strokeWidth={3} />
+                )}
               </button>
             )}
           </div>
@@ -739,11 +971,20 @@ function ReelSlide({
         {config.features.enableLikes && (
           <button
             type="button"
-            onClick={onToggleLike}
-            className="flex flex-col items-center gap-0.5 min-w-[44px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLike();
+            }}
+            className="flex flex-col items-center gap-0.5 min-w-[44px] shrink-0"
             aria-label="Like video"
           >
-            <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center transition-transform active:scale-90">
+            <span
+              className={`w-11 h-11 rounded-full backdrop-blur-md border flex items-center justify-center transition-transform active:scale-90 ${
+                isLiked
+                  ? 'bg-rose-500/20 border-rose-400/50'
+                  : 'bg-black/45 border-white/10'
+              }`}
+            >
               <Heart
                 className={`w-5 h-5 ${isLiked ? 'text-rose-500 fill-rose-500' : 'text-white'}`}
               />
@@ -757,8 +998,11 @@ function ReelSlide({
         {config.features.enableComments && (
           <button
             type="button"
-            onClick={onOpenComments}
-            className="flex flex-col items-center gap-0.5 min-w-[44px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenComments();
+            }}
+            className="flex flex-col items-center gap-0.5 min-w-[44px] shrink-0"
             aria-label="Comments"
           >
             <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center transition-transform active:scale-90">
@@ -773,8 +1017,11 @@ function ReelSlide({
         {config.features.enableShares && (
           <button
             type="button"
-            onClick={onShareVideo}
-            className="flex flex-col items-center gap-0.5 min-w-[44px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onShareVideo();
+            }}
+            className="flex flex-col items-center gap-0.5 min-w-[44px] shrink-0"
             aria-label="Share video"
           >
             <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center transition-transform active:scale-90">
@@ -789,8 +1036,11 @@ function ReelSlide({
         {config.features.enableDownloads && (
           <button
             type="button"
-            onClick={onDownloadVideo}
-            className="flex flex-col items-center gap-0.5 min-w-[44px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDownloadVideo();
+            }}
+            className="flex flex-col items-center gap-0.5 min-w-[44px] shrink-0"
             aria-label="Download video"
           >
             <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center transition-transform active:scale-90">
@@ -801,8 +1051,11 @@ function ReelSlide({
 
         <button
           type="button"
-          onClick={onToggleSave}
-          className="flex flex-col items-center gap-0.5 min-w-[44px]"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSave();
+          }}
+          className="flex flex-col items-center gap-0.5 min-w-[44px] shrink-0"
           aria-label="Save video"
         >
           <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center transition-transform active:scale-90">
@@ -815,8 +1068,11 @@ function ReelSlide({
         {config.features.enablePromotions && (
           <button
             type="button"
-            onClick={onPromoteVideo}
-            className="flex flex-col items-center gap-1 min-w-[44px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPromoteVideo();
+            }}
+            className="flex flex-col items-center gap-1 min-w-[44px] shrink-0"
             aria-label="Promote video"
           >
             <span
@@ -841,9 +1097,13 @@ function ReelSlide({
         )}
       </div>
 
-      {/* Bottom Creator Info + Inline Comment Bar */}
-      <div className="absolute inset-x-3.5 bottom-3.5 z-20 space-y-2.5">
-        <div className="pr-14 space-y-1.5">
+      {/* Bottom Creator Info + Inline Comment Bar (pointer-events-none wrapper so it NEVER blocks right rail!) */}
+      <div
+        onTouchStart={stopTouch}
+        onTouchEnd={stopTouch}
+        className="absolute inset-x-3.5 bottom-3.5 z-20 space-y-2.5 pointer-events-none"
+      >
+        <div className="max-w-[calc(100%-64px)] space-y-1.5 pointer-events-auto">
           {video.promotionStatus === 'approved' && (
             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-black text-[10px] font-extrabold uppercase tracking-wider">
               <Megaphone className="w-3 h-3" />
@@ -853,7 +1113,10 @@ function ReelSlide({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onOpenCreatorProfile}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenCreatorProfile();
+              }}
               className="font-display text-sm font-bold text-white hover:underline flex items-center gap-1.5"
             >
               <span>@{creator?.username || 'creator'}</span>
@@ -865,7 +1128,10 @@ function ReelSlide({
             {config.features.enableFollowSystem && creator && !isOwnVideo && (
               <button
                 type="button"
-                onClick={onToggleFollow}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFollow();
+                }}
                 className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold transition-colors ${
                   isFollowing
                     ? 'bg-white/15 text-zinc-200 border border-white/20'
@@ -873,6 +1139,19 @@ function ReelSlide({
                 }`}
               >
                 {isFollowing ? 'Following' : 'Follow'}
+              </button>
+            )}
+
+            {config.features.enableDirectMessages && creator && !isOwnVideo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMessageCreator();
+                }}
+                className="px-2.5 py-0.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-[11px] font-bold text-white"
+              >
+                Message
               </button>
             )}
 
@@ -903,9 +1182,10 @@ function ReelSlide({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               onSendQuickComment();
             }}
-            className="flex items-center gap-2 bg-black/60 backdrop-blur-md border border-white/15 rounded-full px-3.5 py-1.5"
+            className="pointer-events-auto flex items-center gap-2 bg-black/60 backdrop-blur-md border border-white/15 rounded-full px-3.5 py-1.5 mr-14"
           >
             <input
               type="text"

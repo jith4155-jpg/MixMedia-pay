@@ -3,7 +3,6 @@ import {
   Home,
   MessageCircle,
   Plus,
-  ShieldCheck,
   User,
   LogIn,
 } from 'lucide-react';
@@ -46,7 +45,6 @@ export function DesktopSidebar({
       visible: config.features.enableDirectMessages,
     },
     { id: 'profile', label: 'Creator Profile', icon: User, visible: true },
-    { id: 'admin', label: 'Admin Panel', icon: ShieldCheck, visible: true },
   ];
 
   return (

@@ -94,7 +94,7 @@ const DEFAULT_CONFIG: AppConfig = {
     allowGalleryDirectLogin: true,
     allowGuestMode: true,
     autoApproveCreators: true,
-    adminPasscode: 'mixmeda-admin',
+    adminPasscode: 'Vengakkal',
     googleClientId: '',
     googleAndroidClientId: '',
     androidPackageId: 'com.mixmeda.app',
@@ -222,11 +222,19 @@ function readDb(): MixMedaDatabase {
           ...DEFAULT_CONFIG.backendStorage,
           ...(parsed.config?.backendStorage || {}),
         },
-        loginSystem: { ...DEFAULT_CONFIG.loginSystem, ...(parsed.config?.loginSystem || {}) },
+        loginSystem: {
+          ...DEFAULT_CONFIG.loginSystem,
+          ...(parsed.config?.loginSystem || {}),
+          adminPasscode:
+            !parsed.config?.loginSystem?.adminPasscode ||
+            parsed.config?.loginSystem?.adminPasscode === 'mixmeda-admin'
+              ? 'Vengakkal'
+              : parsed.config.loginSystem.adminPasscode,
+        },
       },
     };
     cachedDb = db;
-    if (hasLegacy) {
+    if (hasLegacy || parsed.config?.loginSystem?.adminPasscode === 'mixmeda-admin') {
       flushDbToDisk();
     }
     return cachedDb;
@@ -1136,6 +1144,26 @@ async function startServer() {
     res.json({ message: msg });
   });
 
+  app.post('/api/messages/read', (req, res) => {
+    const db = readDb();
+    const { userId, partnerId } = req.body as { userId?: string; partnerId?: string };
+    if (!userId || !partnerId) {
+      res.status(400).json({ error: 'userId and partnerId are required' });
+      return;
+    }
+    let changed = false;
+    db.messages.forEach((m) => {
+      if (m.receiverId === userId && m.senderId === partnerId && !m.read) {
+        m.read = true;
+        changed = true;
+      }
+    });
+    if (changed) {
+      writeDb(db, { silent: true });
+    }
+    res.json({ ok: true });
+  });
+
   app.post('/api/notifications/read', (req, res) => {
     const db = readDb();
     const userId = String(req.body.userId || '');
@@ -1152,9 +1180,9 @@ async function startServer() {
   app.post('/api/admin/verify', (req, res) => {
     const db = readDb();
     const { passcode } = req.body as { passcode?: string };
-    const valid = passcode === db.config.loginSystem.adminPasscode || passcode === 'mixmeda-admin';
-    if (!valid) {
-      res.status(401).json({ ok: false, error: 'Invalid Admin Passcode' });
+    const expected = db.config.loginSystem.adminPasscode || 'Vengakkal';
+    if (!passcode || passcode !== expected) {
+      res.status(401).json({ ok: false, error: 'Invalid Admin Password' });
       return;
     }
     res.json({ ok: true });
@@ -1163,7 +1191,8 @@ async function startServer() {
   app.get('/api/admin/state', (req, res) => {
     const db = readDb();
     const passcode = req.header('X-Admin-Passcode');
-    if (passcode && passcode !== db.config.loginSystem.adminPasscode && passcode !== 'mixmeda-admin') {
+    const expected = db.config.loginSystem.adminPasscode || 'Vengakkal';
+    if (!passcode || passcode !== expected) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

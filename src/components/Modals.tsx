@@ -6,15 +6,18 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   Film,
   Heart,
   ListVideo,
   LogIn,
   Mail,
+  MessageCircle,
   Phone,
   Plus,
   Send,
-  Shield,
+  Share2,
   Sparkles,
   Trophy,
   Upload,
@@ -49,7 +52,6 @@ interface LoginModalProps {
   config: AppConfig;
   users: UserProfile[];
   onAuthenticated: (user: UserProfile) => void;
-  onUnlockAdmin: () => void;
 }
 
 export function LoginModal({
@@ -58,7 +60,6 @@ export function LoginModal({
   config,
   users,
   onAuthenticated,
-  onUnlockAdmin,
 }: LoginModalProps) {
   const [method, setMethod] = useState<'email' | 'phone' | 'accounts'>('email');
   const [isRegister, setIsRegister] = useState(false);
@@ -528,18 +529,6 @@ export function LoginModal({
           ) : (
             <span />
           )}
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onUnlockAdmin();
-            }}
-            className="text-amber-400 font-semibold flex items-center gap-1 hover:underline"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            <span>Admin Panel</span>
-          </button>
         </div>
       </div>
     </div>
@@ -1495,3 +1484,187 @@ export function CreatorAccountModal({
     </div>
   );
 }
+
+/* -------------------------------------------------------------------------- */
+/* 8. Reliable Share Sheet Modal                                              */
+/* -------------------------------------------------------------------------- */
+export async function copyTextReliable(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+interface ShareModalProps {
+  video: VideoPost | null;
+  onClose: () => void;
+  onCopySuccess: () => void;
+  onDownload: (video: VideoPost) => void;
+}
+
+export function ShareModal({ video, onClose, onCopySuccess, onDownload }: ShareModalProps) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [video?.id]);
+
+  if (!video) return null;
+
+  const shareUrl = `${window.location.origin}/?reel=${encodeURIComponent(video.id)}`;
+  const shareText = `${video.title} — Watch on mixmeda!`;
+  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${shareUrl}`)}`;
+  const telegramUrl = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`;
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleCopy = async () => {
+    const ok = await copyTextReliable(shareUrl);
+    if (ok) {
+      setCopied(true);
+      onCopySuccess();
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const handleNativeShare = async () => {
+    try {
+      await navigator.share({
+        title: video.title,
+        text: video.caption || shareText,
+        url: shareUrl,
+      });
+    } catch {
+      await handleCopy();
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#121216] border border-white/10 p-5 space-y-4"
+      >
+        <div className="w-10 h-1 bg-zinc-700 rounded-full mx-auto sm:hidden" />
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={video.mediaType === 'video' ? video.thumbnailUrl : video.mediaUrl}
+              alt={video.title}
+              referrerPolicy="no-referrer"
+              className="w-11 h-14 rounded-xl object-cover border border-white/10 shrink-0 bg-zinc-900"
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                Share Reel
+              </div>
+              <div className="text-sm font-bold text-white truncate">{video.title}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close share sheet"
+            className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-zinc-400 hover:text-white shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 p-2 rounded-xl bg-[#0A0A0C] border border-white/10">
+          <input
+            type="text"
+            readOnly
+            value={shareUrl}
+            onFocus={(e) => e.currentTarget.select()}
+            className="flex-1 bg-transparent text-xs text-zinc-300 px-2 focus:outline-none truncate"
+          />
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs flex items-center gap-1.5 shrink-0"
+          >
+            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5">
+          <a
+            href={whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="py-3 px-2 rounded-2xl bg-[#18181D] hover:bg-white/10 border border-white/10 flex flex-col items-center gap-1.5 text-center"
+          >
+            <span className="w-9 h-9 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+              <MessageCircle className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-semibold text-white">WhatsApp</span>
+          </a>
+
+          <a
+            href={telegramUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="py-3 px-2 rounded-2xl bg-[#18181D] hover:bg-white/10 border border-white/10 flex flex-col items-center gap-1.5 text-center"
+          >
+            <span className="w-9 h-9 rounded-full bg-sky-500/20 text-sky-400 flex items-center justify-center">
+              <Send className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-semibold text-white">Telegram</span>
+          </a>
+
+          {canNativeShare ? (
+            <button
+              type="button"
+              onClick={handleNativeShare}
+              className="py-3 px-2 rounded-2xl bg-[#18181D] hover:bg-white/10 border border-white/10 flex flex-col items-center gap-1.5 text-center"
+            >
+              <span className="w-9 h-9 rounded-full bg-amber-400/20 text-amber-400 flex items-center justify-center">
+                <Share2 className="w-4 h-4" />
+              </span>
+              <span className="text-[11px] font-semibold text-white">More Apps</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onDownload(video);
+                onClose();
+              }}
+              className="py-3 px-2 rounded-2xl bg-[#18181D] hover:bg-white/10 border border-white/10 flex flex-col items-center gap-1.5 text-center"
+            >
+              <span className="w-9 h-9 rounded-full bg-amber-400/20 text-amber-400 flex items-center justify-center">
+                <Download className="w-4 h-4" />
+              </span>
+              <span className="text-[11px] font-semibold text-white">Download</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+

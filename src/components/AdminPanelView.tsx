@@ -35,10 +35,9 @@ import {
   parseFirebaseSnippet,
   testFirebaseConnection,
 } from '../services/firebaseDynamic';
-import type { AppConfig, CreatorTier, StorageProvider, UserProfile, UserRole } from '../types';
+import type { AppConfig, CreatorTier, StorageProvider, UserRole } from '../types';
 
 interface AdminPanelViewProps {
-  currentUser: UserProfile | null;
   onBack: () => void;
   onConfigUpdated: (newConfig: AppConfig) => void;
   onDataChanged: () => Promise<void>;
@@ -55,14 +54,13 @@ type AdminTab =
   | 'content';
 
 export function AdminPanelView({
-  currentUser,
   onBack,
   onConfigUpdated,
   onDataChanged,
 }: AdminPanelViewProps) {
-  const [unlocked, setUnlocked] = useState(currentUser?.role === 'admin');
+  const [unlocked, setUnlocked] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
-  const [activePasscode, setActivePasscode] = useState('mixmeda-admin');
+  const [activePasscode, setActivePasscode] = useState('');
   const [authError, setAuthError] = useState('');
 
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -110,7 +108,7 @@ export function AdminPanelView({
       setActivePasscode(passcodeInput.trim());
       setUnlocked(true);
     } catch {
-      setAuthError('Incorrect Admin Passcode. Default is "mixmeda-admin".');
+      setAuthError('Incorrect Admin Password.');
     }
   };
 
@@ -178,7 +176,8 @@ export function AdminPanelView({
               type="password"
               value={passcodeInput}
               onChange={(e) => setPasscodeInput(e.target.value)}
-              placeholder="Admin Passcode (default: mixmeda-admin)"
+              placeholder="Enter Admin Password"
+              autoComplete="current-password"
               className="w-full h-11 px-4 rounded-xl bg-[#0A0A0C] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
             />
             <button
@@ -186,15 +185,6 @@ export function AdminPanelView({
               className="w-full h-11 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-bold text-sm"
             >
               Unlock Admin Panel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPasscodeInput('mixmeda-admin');
-              }}
-              className="w-full text-xs text-amber-400 hover:underline py-1"
-            >
-              Fill default passcode (mixmeda-admin)
             </button>
           </form>
         </div>

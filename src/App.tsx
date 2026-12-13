@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { BottomNav, type ActiveTab } from './components/BottomNav';
 import { DesktopSidebar } from './components/DesktopSidebar';
@@ -11,7 +11,9 @@ import {
   FollowersModal,
   LoginModal,
   NotificationsSheet,
+  ShareModal,
   UploadModal,
+  copyTextReliable,
 } from './components/Modals';
 import { ProfileView } from './components/ProfileView';
 import { ReelFeedView } from './components/ReelFeedView';
@@ -50,8 +52,19 @@ const GUEST_PREVIEW_USER: UserProfile = {
   createdAt: new Date().toISOString(),
 };
 
+const isSecretAdminRoute = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const pathMatch = /\/123\/?$/i.test(window.location.pathname);
+  const queryMatch =
+    window.location.search === '?123' || new URLSearchParams(window.location.search).has('123');
+  const hashMatch = /^#\/?123\/?$/i.test(window.location.hash);
+  return pathMatch || queryMatch || hashMatch;
+};
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    isSecretAdminRoute() ? 'admin' : 'home'
+  );
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [videos, setVideos] = useState<VideoPost[]>([]);
   const [series, setSeries] = useState<CreatorSeries[]>([]);
@@ -69,7 +82,10 @@ export default function App() {
   });
 
   const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
-  const [focusedVideoId, setFocusedVideoId] = useState<string | null>(null);
+  const [focusedVideoId, setFocusedVideoId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('reel');
+  });
   const [initialChatPartnerId, setInitialChatPartnerId] = useState<string | null>(null);
 
   // Modals state
@@ -79,6 +95,7 @@ export default function App() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [creatorAccountOpen, setCreatorAccountOpen] = useState(false);
   const [commentsVideoId, setCommentsVideoId] = useState<string | null>(null);
+  const [shareVideoId, setShareVideoId] = useState<string | null>(null);
   const [followersModalMode, setFollowersModalMode] = useState<'followers' | 'following' | null>(
     null
   );
@@ -171,6 +188,20 @@ export default function App() {
     };
   }, [loadBootstrap]);
 
+  useEffect(() => {
+    const syncAdminRoute = () => {
+      if (isSecretAdminRoute()) {
+        setActiveTab('admin');
+      }
+    };
+    window.addEventListener('popstate', syncAdminRoute);
+    window.addEventListener('hashchange', syncAdminRoute);
+    return () => {
+      window.removeEventListener('popstate', syncAdminRoute);
+      window.removeEventListener('hashchange', syncAdminRoute);
+    };
+  }, []);
+
   const currentUser = users.find((u) => u.id === currentUserId) || null;
 
   const setAuthenticatedUser = (user: UserProfile) => {
@@ -186,23 +217,41 @@ export default function App() {
     }
   };
 
-  const ensureActorUser = async (forUpload = false): Promise<UserProfile | null> => {
-    if (currentUser) return currentUser;
-    if (!config) return null;
+  const pendingGuestRef = useRef<Promise<UserProfile | null> | null>(null);
 
-    if (
-      (forUpload && config.features.requireLoginToPost) ||
-      (!forUpload && config.features.requireLoginToInteract)
-    ) {
-      setLoginOpen(true);
-      showToast('Please sign in to continue.');
-      return null;
-    }
+  const ensureActorUser = useCallback(
+    async (forUpload = false): Promise<UserProfile | null> => {
+      if (currentUser) return currentUser;
+      if (!config) return null;
 
-    const { user } = await api.authUser({ mode: 'guest' });
-    setAuthenticatedUser(user);
-    return user;
-  };
+      if (
+        (forUpload && config.features.requireLoginToPost) ||
+        (!forUpload && config.features.requireLoginToInteract)
+      ) {
+        setLoginOpen(true);
+        showToast('Please sign in to continue.');
+        return null;
+      }
+
+      if (pendingGuestRef.current) {
+        return pendingGuestRef.current;
+      }
+
+      const promise = api
+        .authUser({ mode: 'guest' })
+        .then(({ user }) => {
+          setAuthenticatedUser(user);
+          return user;
+        })
+        .finally(() => {
+          pendingGuestRef.current = null;
+        });
+
+      pendingGuestRef.current = promise;
+      return promise;
+    },
+    [currentUser, config, showToast]
+  );
 
   const handleOpenUpload = async () => {
     if (!config?.features.enableVideoUploads) {
@@ -216,38 +265,58 @@ export default function App() {
   };
 
   const handleToggleLike = async (videoId: string) => {
-    const actor = await ensureActorUser(false);
-    if (!actor) return;
-    const { video } = await api.toggleLike(videoId, actor.id);
-    setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
+    try {
+      const actor = await ensureActorUser(false);
+      if (!actor) return;
+
+      // Instant optimistic heart toggle
+      setVideos((prev) =>
+        prev.map((v) => {
+          if (v.id !== videoId) return v;
+          const already = v.likes.includes(actor.id);
+          return {
+            ...v,
+            likes: already ? v.likes.filter((id) => id !== actor.id) : [...v.likes, actor.id],
+          };
+        })
+      );
+
+      const { video } = await api.toggleLike(videoId, actor.id);
+      setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update like');
+      loadBootstrap();
+    }
   };
 
   const handleAddComment = async (videoId: string, text: string) => {
-    const actor = await ensureActorUser(false);
-    if (!actor) return;
-    const { video } = await api.addComment(videoId, actor.id, text);
-    setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
+    try {
+      const actor = await ensureActorUser(false);
+      if (!actor) return;
+      const { video } = await api.addComment(videoId, actor.id, text);
+      setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not post comment');
+    }
   };
 
   const handleShareVideo = async (video: VideoPost) => {
-    const { video: updated } = await api.recordShare(video.id);
-    setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-    const shareUrl = `${window.location.origin}/?reel=${video.id}`;
+    setShareVideoId(video.id);
     try {
-      if (navigator.share) {
-        await navigator.share({ title: video.title, text: video.caption, url: shareUrl });
-      } else {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast('Reel link copied to clipboard!');
-      }
+      const { video: updated } = await api.recordShare(video.id);
+      setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
     } catch {
-      showToast('Share counted!');
+      // Keep share sheet open even if counter call fails
     }
   };
 
   const handleDownloadVideo = async (video: VideoPost) => {
-    const { video: updated } = await api.recordDownload(video.id);
-    setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    try {
+      const { video: updated } = await api.recordDownload(video.id);
+      setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    } catch {
+      // continue to download even if metric call fails
+    }
     const a = document.createElement('a');
     a.href = `/api/videos/${video.id}/file`;
     a.download = `${video.title.replace(/[^a-z0-9]/gi, '_') || 'mixmeda_video'}_720p.${
@@ -260,32 +329,46 @@ export default function App() {
   };
 
   const handlePromoteVideo = async (videoId: string) => {
-    const { video } = await api.requestPromote(videoId);
-    setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
-    showToast('Promotion submitted for Admin approval!');
+    try {
+      const { video } = await api.requestPromote(videoId);
+      setVideos((prev) => prev.map((v) => (v.id === video.id ? video : v)));
+      showToast('Promotion submitted for Admin approval!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Promotion failed');
+    }
   };
 
   const handleToggleSave = async (videoId: string) => {
-    const actor = await ensureActorUser(false);
-    if (!actor) return;
-    const { user } = await api.toggleSaveVideo(videoId, actor.id);
-    setUsers((prev) => prev.map((u) => (u.id === user.id ? user : u)));
-    showToast(
-      user.savedVideos.includes(videoId) ? 'Saved to your bookmarks!' : 'Removed from saved.'
-    );
+    try {
+      const actor = await ensureActorUser(false);
+      if (!actor) return;
+      const { user } = await api.toggleSaveVideo(videoId, actor.id);
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? user : u)));
+      showToast(
+        user.savedVideos.includes(videoId) ? 'Saved to your bookmarks!' : 'Removed from saved.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update bookmark');
+    }
   };
 
   const handleToggleFollow = async (targetUserId: string) => {
-    const actor = await ensureActorUser(false);
-    if (!actor) return;
-    if (actor.id === targetUserId) return;
-    const { targetUser, followerUser, following } = await api.toggleFollow(targetUserId, actor.id);
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === targetUser.id ? targetUser : u.id === followerUser.id ? followerUser : u
-      )
-    );
-    showToast(following ? `Following @${targetUser.username}` : `Unfollowed @${targetUser.username}`);
+    try {
+      const actor = await ensureActorUser(false);
+      if (!actor) return;
+      if (actor.id === targetUserId) return;
+      const { targetUser, followerUser, following } = await api.toggleFollow(targetUserId, actor.id);
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetUser.id ? targetUser : u.id === followerUser.id ? followerUser : u
+        )
+      );
+      showToast(
+        following ? `Following @${targetUser.username}` : `Unfollowed @${targetUser.username}`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Follow action failed');
+    }
   };
 
   const handleRecordView = useCallback(
@@ -304,10 +387,30 @@ export default function App() {
   );
 
   const handleSendMessage = async (receiverId: string, text: string) => {
-    if (!currentUser) return;
-    const { message } = await api.sendMessage(currentUser.id, receiverId, text);
+    const actor = await ensureActorUser(false);
+    if (!actor) return;
+    const { message } = await api.sendMessage(actor.id, receiverId, text);
     setMessages((prev) => [...prev, message]);
   };
+
+  const handleMarkThreadRead = useCallback(
+    async (partnerId: string) => {
+      if (!currentUserId) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.receiverId === currentUserId && m.senderId === partnerId && !m.read
+            ? { ...m, read: true }
+            : m
+        )
+      );
+      try {
+        await api.markMessagesRead(currentUserId, partnerId);
+      } catch {
+        // ignore read sync error
+      }
+    },
+    [currentUserId]
+  );
 
   const handleDeleteVideo = async (videoId: string) => {
     await api.deleteVideo(videoId);
@@ -359,13 +462,6 @@ export default function App() {
           <p className="text-xs text-zinc-400">
             We are upgrading our video servers and creator tools. Please check back shortly.
           </p>
-          <button
-            type="button"
-            onClick={() => setActiveTab('admin')}
-            className="px-4 py-2 rounded-xl bg-amber-400 text-black font-bold text-xs"
-          >
-            Admin Panel Access
-          </button>
         </div>
       </div>
     );
@@ -385,6 +481,7 @@ export default function App() {
     GUEST_PREVIEW_USER;
 
   const activeCommentsVideo = videos.find((v) => v.id === commentsVideoId) || null;
+  const activeShareVideo = videos.find((v) => v.id === shareVideoId) || null;
 
   return (
     <div className="min-h-screen bg-[#0A0A0C] text-white flex">
@@ -419,6 +516,10 @@ export default function App() {
             onOpenCreatorProfile={(creator) => {
               setInspectedUserId(creator.id);
               setActiveTab('profile');
+            }}
+            onMessageCreator={(creatorId) => {
+              setInitialChatPartnerId(creatorId);
+              setActiveTab('messages');
             }}
             onToggleLike={handleToggleLike}
             onQuickComment={handleAddComment}
@@ -461,7 +562,13 @@ export default function App() {
             initialPartnerId={initialChatPartnerId}
             unreadNotificationsCount={unreadNotificationsCount}
             onOpenLogin={() => setLoginOpen(true)}
+            onEnsureActor={() => ensureActorUser(false)}
             onOpenNotifications={() => setNotificationsOpen(true)}
+            onSelectCreator={(creator) => {
+              setInspectedUserId(creator.id);
+              setActiveTab('profile');
+            }}
+            onMarkThreadRead={handleMarkThreadRead}
             onSendMessage={handleSendMessage}
           />
         )}
@@ -490,7 +597,6 @@ export default function App() {
             }}
             onQuickAvatarFile={handleQuickAvatarFile}
             onOpenUpload={handleOpenUpload}
-            onOpenAdminPanel={() => setActiveTab('admin')}
             onOpenNotifications={() => setNotificationsOpen(true)}
             onOpenCreatorAccount={() => setCreatorAccountOpen(true)}
             onOpenFollowersList={(mode) => setFollowersModalMode(mode)}
@@ -507,20 +613,24 @@ export default function App() {
             onDeleteVideo={handleDeleteVideo}
             onShareProfile={async () => {
               const url = `${window.location.origin}/?u=${profileTarget.username}`;
-              try {
-                await navigator.clipboard.writeText(url);
-                showToast(`Profile @${profileTarget.username} link copied!`);
-              } catch {
-                showToast(`Profile @${profileTarget.username}`);
-              }
+              const copied = await copyTextReliable(url);
+              showToast(
+                copied
+                  ? `Profile @${profileTarget.username} link copied!`
+                  : `Profile @${profileTarget.username}`
+              );
             }}
           />
         )}
 
         {activeTab === 'admin' && (
           <AdminPanelView
-            currentUser={currentUser}
-            onBack={() => setActiveTab('profile')}
+            onBack={() => {
+              if (typeof window !== 'undefined' && isSecretAdminRoute()) {
+                window.history.replaceState({}, '', '/');
+              }
+              setActiveTab('home');
+            }}
             onConfigUpdated={(next) => setConfig(next)}
             onDataChanged={loadBootstrap}
           />
@@ -568,7 +678,6 @@ export default function App() {
           setAuthenticatedUser(user);
           showToast(`Signed in as @${user.username}`);
         }}
-        onUnlockAdmin={() => setActiveTab('admin')}
       />
 
       {currentUser && (
@@ -587,6 +696,13 @@ export default function App() {
         video={activeCommentsVideo}
         onClose={() => setCommentsVideoId(null)}
         onAddComment={handleAddComment}
+      />
+
+      <ShareModal
+        video={activeShareVideo}
+        onClose={() => setShareVideoId(null)}
+        onCopySuccess={() => showToast('Reel link copied to clipboard!')}
+        onDownload={handleDownloadVideo}
       />
 
       <FollowersModal
